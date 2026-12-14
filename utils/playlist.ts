@@ -1,9 +1,20 @@
-import { Station } from '../client/context/StationsContext';
+import type { Station } from '../client/context/StationsContext';
+
+function playlistEntry(url: string, title?: string): Station {
+  const isStream = /^https?:\/\//i.test(url);
+  const fileName = url.split(/[\\/]/).pop();
+  return {
+    id: Date.now().toString() + Math.random().toString(36).slice(2, 11),
+    name: title || (isStream ? 'Unknown Station' : fileName || 'Audio file'),
+    url,
+    type: isStream ? 'stream' : 'file',
+  };
+}
 
 export const parsePlaylist = (content: string): Station[] => {
   const lines = content.split(/\r?\n/);
   const stations: Station[] = [];
-  let currentName = 'Unknown Station';
+  let currentName: string | undefined;
 
   // Simple heuristic to detect PLS
   if (content.toLowerCase().includes('[playlist]')) {
@@ -22,14 +33,8 @@ export const parsePlaylist = (content: string): Station[] => {
         currentName = line.substring(commaIndex + 1).trim();
       }
     } else if (!line.startsWith('#')) {
-      // Assume it's a URL
-      stations.push({
-        id: Date.now().toString() + Math.random().toString(36).substr(2, 9),
-        name: currentName,
-        url: line,
-        type: /^https?:\/\//i.test(line) ? 'stream' : 'file',
-      });
-      currentName = 'Unknown Station'; // Reset for next entry
+      stations.push(playlistEntry(line, currentName));
+      currentName = undefined;
     }
   }
 
@@ -44,27 +49,17 @@ const parsePLS = (lines: string[]): Station[] => {
     const trimmed = line.trim();
     if (!trimmed) continue;
 
-    if (trimmed.toLowerCase().startsWith('file')) {
-      const [key, value] = trimmed.split('=');
-      const index = key.toLowerCase().replace('file', '');
-      if (!entries[index]) entries[index] = {};
-      entries[index].url = value;
-    } else if (trimmed.toLowerCase().startsWith('title')) {
-      const [key, value] = trimmed.split('=');
-      const index = key.toLowerCase().replace('title', '');
-      if (!entries[index]) entries[index] = {};
-      entries[index].title = value;
-    }
+    const match = /^(file|title)(\d+)\s*=\s*(.*)$/i.exec(trimmed);
+    if (!match) continue;
+    const [, field, index, value] = match;
+    const entry = (entries[index] ??= {});
+    if (field.toLowerCase() === 'file') entry.url = value;
+    else entry.title = value;
   }
 
   Object.values(entries).forEach(entry => {
     if (entry.url) {
-      stations.push({
-        id: Date.now().toString() + Math.random().toString(36).substr(2, 9),
-        name: entry.title || 'Unknown Station',
-        url: entry.url,
-        type: /^https?:\/\//i.test(entry.url) ? 'stream' : 'file',
-      });
+      stations.push(playlistEntry(entry.url, entry.title));
     }
   });
 

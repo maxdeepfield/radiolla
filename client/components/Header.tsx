@@ -27,6 +27,8 @@ export function Header({ onMenuPress, onSearchPress, topInset }: HeaderProps) {
         </TouchableOpacity>
         <TouchableOpacity
           style={styles.menuButton}
+          accessibilityRole="button"
+          accessibilityLabel="Menu"
           onPress={onMenuPress}
           activeOpacity={0.8}
         >

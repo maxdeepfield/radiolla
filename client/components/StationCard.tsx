@@ -15,6 +15,7 @@ type StationCardProps = {
   isHighlighted: boolean;
   isDragging: boolean;
   isDraggedOver: boolean;
+  fileDropSide?: 'before' | 'after';
   showActions: boolean;
   onPress: () => void;
   onPressIn?: () => void;
@@ -34,6 +35,7 @@ export function StationCard({
   isHighlighted,
   isDragging,
   isDraggedOver,
+  fileDropSide,
   showActions,
   onPress,
   onPressIn,
@@ -46,13 +48,28 @@ export function StationCard({
   onCloseMenu,
   onToggleFavorite,
 }: StationCardProps) {
-  const { styles } = useSettings();
+  const { styles, palette } = useSettings();
 
   return (
     <View
       style={isDraggedOver && styles.draggedOverCard}
-      {...(Platform.OS === 'web' && ({ 'data-station-id': station.id } as any))}
+      {...(Platform.OS === 'web' && { dataSet: { stationId: station.id } })}
     >
+      {fileDropSide && (
+        <View
+          pointerEvents="none"
+          testID={`file-drop-${fileDropSide}`}
+          style={{
+            position: 'absolute',
+            left: 0,
+            right: 0,
+            height: 3,
+            zIndex: 1,
+            backgroundColor: palette.accentStrong,
+            ...(fileDropSide === 'before' ? { top: 0 } : { bottom: 0 }),
+          }}
+        />
+      )}
       <Pressable
         onLongPress={onLongPress}
         delayLongPress={500}
@@ -88,7 +105,7 @@ export function StationCard({
               {station.name}
             </Text>
             <Text style={styles.cardSubtitle} numberOfLines={1}>
-              {station.url}
+              {station.type === 'file' ? 'Local audio file' : station.url}
             </Text>
           </View>
           <Pressable

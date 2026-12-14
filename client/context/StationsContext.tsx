@@ -7,6 +7,7 @@ import React, {
   ReactNode,
 } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { getDesktopAudioFiles } from '../../services/localAudioFiles';
 
 export type Station = {
   id: string;
@@ -16,13 +17,19 @@ export type Station = {
   favorite?: boolean;
 };
 
+export type PlaylistPosition = {
+  stationId: string;
+  side: 'before' | 'after';
+};
+
 const STORAGE_KEY = 'Radiolla:stations';
 
 type StationsContextType = {
   stations: Station[];
   addStation: (name: string, url: string) => Promise<Station>;
   addAudioFiles: (
-    files: Array<{ name: string; url: string }>
+    files: Array<{ name: string; url: string }>,
+    position?: PlaylistPosition
   ) => Promise<Station[]>;
   updateStation: (station: Station) => Promise<void>;
   removeStation: (id: string) => Promise<void>;
@@ -44,12 +51,18 @@ export function StationsProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const loadStations = async () => {
       try {
-        const stored = await AsyncStorage.getItem(STORAGE_KEY);
+        const desktop = getDesktopAudioFiles();
+        const desktopPlaylist = await desktop?.loadPlaylist();
+        const stored =
+          desktopPlaylist ?? (await AsyncStorage.getItem(STORAGE_KEY));
         if (stored) {
           const playlist: unknown = JSON.parse(stored);
           if (Array.isArray(playlist)) {
             stationsRef.current = playlist;
             setStations(playlist);
+            if (desktop && desktopPlaylist == null) {
+              await desktop.savePlaylist(stored);
+            }
           }
         }
       } catch {
@@ -65,7 +78,10 @@ export function StationsProvider({ children }: { children: ReactNode }) {
     stationsRef.current = next;
     setStations(next);
     try {
-      await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      const serialized = JSON.stringify(next);
+      const desktop = getDesktopAudioFiles();
+      if (desktop) await desktop.savePlaylist(serialized);
+      else await AsyncStorage.setItem(STORAGE_KEY, serialized);
     } catch {
       // ignore persistence errors
     }
@@ -79,13 +95,14 @@ export function StationsProvider({ children }: { children: ReactNode }) {
       type: 'stream',
       favorite: false,
     };
-    const next = [...stations, newStation];
+    const next = [...stationsRef.current, newStation];
     await persistStations(next);
     return newStation;
   };
 
   const addAudioFiles = async (
-    files: Array<{ name: string; url: string }>
+    files: Array<{ name: string; url: string }>,
+    position?: PlaylistPosition
   ): Promise<Station[]> => {
     const current = stationsRef.current;
     const existingFiles = new Map(
@@ -116,33 +133,47 @@ export function StationsProvider({ children }: { children: ReactNode }) {
       selected.add(station);
     }
 
-    if (added.length > 0) {
+    const anchorIndex = position
+      ? current.findIndex(station => station.id === position.stationId)
+      : -1;
+    if (position && anchorIndex >= 0 && selected.size > 0) {
+      const slot = anchorIndex + (position.side === 'after' ? 1 : 0);
+      // Split before removing moved files so even a dropped anchor keeps its slot.
+      await persistStations([
+        ...current.slice(0, slot).filter(station => !selected.has(station)),
+        ...selected,
+        ...current.slice(slot).filter(station => !selected.has(station)),
+      ]);
+    } else if (added.length > 0) {
       await persistStations([...current, ...added]);
     }
     return [...selected];
   };
 
   const updateStation = async (updated: Station) => {
-    const next = stations.map(s => (s.id === updated.id ? updated : s));
+    const next = stationsRef.current.map(s =>
+      s.id === updated.id ? updated : s
+    );
     await persistStations(next);
   };
 
   const removeStation = async (id: string) => {
-    const next = stations.filter(s => s.id !== id);
+    const next = stationsRef.current.filter(s => s.id !== id);
     await persistStations(next);
   };
 
   const reorderStations = async (fromIndex: number, toIndex: number) => {
+    const current = stationsRef.current;
     if (
       fromIndex === toIndex ||
       fromIndex < 0 ||
       toIndex < 0 ||
-      fromIndex >= stations.length ||
-      toIndex >= stations.length
+      fromIndex >= current.length ||
+      toIndex >= current.length
     ) {
       return;
     }
-    const newStations = [...stations];
+    const newStations = [...current];
     const [movedStation] = newStations.splice(fromIndex, 1);
     newStations.splice(toIndex, 0, movedStation);
     await persistStations(newStations);
@@ -153,12 +184,12 @@ export function StationsProvider({ children }: { children: ReactNode }) {
   };
 
   const importStations = async (newStations: Station[]) => {
-    const updated = [...stations, ...newStations];
+    const updated = [...stationsRef.current, ...newStations];
     await persistStations(updated);
   };
 
   const toggleFavorite = async (id: string) => {
-    const next = stations.map(s =>
+    const next = stationsRef.current.map(s =>
       s.id === id ? { ...s, favorite: !s.favorite } : s
     );
     await persistStations(next);

@@ -8,6 +8,7 @@ type AddStationModalProps = {
   editingStation: Station | null;
   onClose: () => void;
   onSave: (name: string, url: string) => void;
+  onAddAudioFiles: () => void;
 };
 
 export function AddStationModal({
@@ -15,11 +16,13 @@ export function AddStationModal({
   editingStation,
   onClose,
   onSave,
+  onAddAudioFiles,
 }: AddStationModalProps) {
   const { styles } = useSettings();
   const [nameInput, setNameInput] = useState('');
   const [urlInput, setUrlInput] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const isAudioFile = editingStation?.type === 'file';
 
   useEffect(() => {
     if (visible) {
@@ -37,13 +40,14 @@ export function AddStationModal({
   const handleSave = () => {
     setFormError(null);
     if (!nameInput.trim() || !urlInput.trim()) {
-      setFormError('Name and stream URL are required.');
+      setFormError(
+        isAudioFile
+          ? 'Name and audio file path are required.'
+          : 'Name and stream URL are required.'
+      );
       return;
     }
-    if (
-      editingStation?.type !== 'file' &&
-      !/^https?:\/\//i.test(urlInput.trim())
-    ) {
+    if (!isAudioFile && !/^https?:\/\//i.test(urlInput.trim())) {
       setFormError('Stream URL should start with http or https.');
       return;
     }
@@ -67,19 +71,21 @@ export function AddStationModal({
       <View style={styles.modalBackdrop}>
         <View style={styles.modalCard}>
           <Text style={styles.modalTitle}>
-            {editingStation ? 'Edit a station' : 'Add a station'}
+            {isAudioFile
+              ? 'Edit audio file'
+              : editingStation
+                ? 'Edit station'
+                : 'Add to playlist'}
           </Text>
           <TextInput
-            placeholder="Station name"
+            placeholder={isAudioFile ? 'Track name' : 'Station name'}
             value={nameInput}
             onChangeText={setNameInput}
             style={styles.input}
             placeholderTextColor="#94a3b8"
           />
           <TextInput
-            placeholder={
-              editingStation?.type === 'file' ? 'Audio file path' : 'Stream URL'
-            }
+            placeholder={isAudioFile ? 'Audio file path' : 'Stream URL'}
             value={urlInput}
             onChangeText={setUrlInput}
             style={styles.input}
@@ -99,10 +105,18 @@ export function AddStationModal({
               onPress={handleSave}
             >
               <Text style={styles.buttonLabel}>
-                {editingStation ? 'Update' : 'Save'}
+                {editingStation ? 'Update' : 'Add station'}
               </Text>
             </TouchableOpacity>
           </View>
+          {!editingStation && (
+            <TouchableOpacity
+              style={[styles.button, styles.secondaryButton, { marginTop: 8 }]}
+              onPress={onAddAudioFiles}
+            >
+              <Text style={styles.buttonLabel}>Choose audio files…</Text>
+            </TouchableOpacity>
+          )}
         </View>
       </View>
     </Modal>

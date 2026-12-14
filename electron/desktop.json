@@ -4,6 +4,7 @@
   "main": "main.js",
   "runtimeFiles": [
     "main.js",
+    "media.cjs",
     "preload.js",
     "loading.html"
   ],

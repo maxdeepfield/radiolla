@@ -27,13 +27,20 @@ export type AudioService = {
 // Web/Electron audio service using expo-audio as requested
 class ExpoAudioService implements AudioService {
   private player: AudioPlayer | null = null;
+  private filePlayer: HTMLAudioElement | null = null;
   private currentUrl: string | null = null;
   private volume = 1;
-  private isFile = false;
-  private didFinish = false;
   private callbacks: TrackPlayerServiceCallbacks = {};
 
   private teardownPlayer(): void {
+    const file = this.filePlayer;
+    if (file) {
+      this.filePlayer = null;
+      file.pause();
+      file.removeAttribute('src');
+      file.load();
+    }
+
     if (!this.player) return;
     try {
       this.player.pause();
@@ -68,8 +75,26 @@ class ExpoAudioService implements AudioService {
     isFile: boolean = false
   ): Promise<void> {
     try {
-      this.isFile = isFile;
-      this.didFinish = false;
+      if (isFile) {
+        this.teardownPlayer();
+        const audio = new Audio(url);
+        audio.volume = this.volume;
+        audio.addEventListener('ended', () => {
+          if (this.filePlayer === audio) this.callbacks.onEnded?.();
+        });
+        this.filePlayer = audio;
+        try {
+          await audio.play();
+        } catch (error) {
+          if (this.filePlayer !== audio) return;
+          this.teardownPlayer();
+          throw new Error(
+            'Unable to play this audio file. Check that the file is valid.'
+          );
+        }
+        return;
+      }
+
       const player = this.ensurePlayer(url);
       player.play();
     } catch (error) {
@@ -86,56 +111,44 @@ class ExpoAudioService implements AudioService {
   }
 
   async pause(): Promise<void> {
+    this.filePlayer?.pause();
     this.player?.pause();
   }
 
   async resume(): Promise<void> {
-    this.player?.play();
-  }
-
-  async stop(): Promise<void> {
-    try {
-      const player = this.player;
-      if (player) {
-        await player.pause();
-      }
-      this.teardownPlayer();
-    } catch (error) {
-      console.error('ExpoAudioService stop failed:', error);
-      this.teardownPlayer();
+    if (this.filePlayer) {
+      await this.filePlayer.play();
+    } else {
+      this.player?.play();
     }
   }
 
+  async stop(): Promise<void> {
+    this.teardownPlayer();
+  }
+
   async seekTo(position: number): Promise<void> {
-    if (this.player) {
+    if (this.filePlayer) {
+      this.filePlayer.currentTime = Math.max(0, position);
+    } else if (this.player) {
       await this.player.seekTo(Math.max(0, position));
     }
   }
 
   async getProgress(): Promise<{ position: number; duration: number }> {
-    const player = this.player;
+    const player = this.filePlayer ?? this.player;
     if (!player) return { position: 0, duration: 0 };
 
     const position = Number.isFinite(player.currentTime)
       ? player.currentTime
       : 0;
     const duration = Number.isFinite(player.duration) ? player.duration : 0;
-    if (
-      this.isFile &&
-      !this.didFinish &&
-      duration > 0 &&
-      position >= duration - 0.2 &&
-      !player.playing
-    ) {
-      this.didFinish = true;
-      this.callbacks.onEnded?.();
-    }
     return { position, duration };
   }
 
   async setVolume(volume: number): Promise<void> {
     this.volume = Math.max(0, Math.min(1, volume));
-    const player = this.player;
+    const player = this.filePlayer ?? this.player;
 
     if (player) {
       try {

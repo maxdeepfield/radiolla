@@ -10,42 +10,39 @@ const {
   Menu,
   ipcMain,
   dialog,
+  protocol,
 } = require('electron');
+const {
+  audioExtensions,
+  createMediaLibrary,
+  findAudioFile,
+  mediaScheme,
+} = require('./media.cjs');
 
-const SUPPORTED_AUDIO_EXTENSIONS = new Set([
-  '.mp3',
-  '.aac',
-  '.m4a',
-  '.wav',
-  '.ogg',
-  '.flac',
+const media = createMediaLibrary();
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: mediaScheme,
+    privileges: { standard: true, secure: true, stream: true },
+  },
 ]);
-const allowedLocalAudioPaths = new Set();
 let pendingAudioFiles = [];
 let rendererReady = false;
+let rendererOrigin;
 
-const normalizeAudioPath = candidate => {
-  if (typeof candidate !== 'string') return null;
-  const unquoted = candidate.replace(/^"|"$/g, '');
-  const resolved = path.resolve(unquoted);
-  if (!SUPPORTED_AUDIO_EXTENSIONS.has(path.extname(resolved).toLowerCase())) {
-    return null;
-  }
-  try {
-    return fs.statSync(resolved).isFile() ? resolved : null;
-  } catch {
-    return null;
-  }
+const audioFilePayload = async candidates => {
+  const files = await Promise.all(candidates.map(findAudioFile));
+  return files
+    .filter(Boolean)
+    .map(file => ({ name: file.name, url: file.path }));
 };
 
-const toAudioFilePayload = filePaths =>
-  filePaths.map(filePath => ({ name: path.basename(filePath), url: filePath }));
-
-const openAudioPaths = candidates => {
-  const paths = candidates.map(normalizeAudioPath).filter(Boolean);
-  if (paths.length === 0) return;
-  paths.forEach(filePath => allowedLocalAudioPaths.add(filePath));
-  const payload = toAudioFilePayload(paths);
+const openAudioPaths = async (args, cwd = process.cwd()) => {
+  const candidates = args
+    .filter(arg => !arg.startsWith('-'))
+    .map(arg => path.resolve(cwd, arg.replace(/^"|"$/g, '')));
+  const payload = await audioFilePayload(candidates);
+  if (payload.length === 0) return;
 
   if (rendererReady && mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('open-audio-files', payload);
@@ -62,7 +59,7 @@ if (!gotTheLock) {
   process.exit(); // Stop execution if we don't have the lock
 } else {
   app.on('second-instance', (event, commandLine, workingDirectory) => {
-    openAudioPaths(commandLine);
+    void openAudioPaths(commandLine, workingDirectory);
     // Someone tried to run a second instance, we should focus our window.
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -105,59 +102,6 @@ const iconFileName = 'favicon.ico';
 const STATIC_HOST = '127.0.0.1';
 const STATIC_PORT = 19573;
 
-const serveLocalAudio = (req, res, filePath) => {
-  if (!allowedLocalAudioPaths.has(filePath)) {
-    res.writeHead(403);
-    res.end('Forbidden');
-    return;
-  }
-
-  let stat;
-  try {
-    stat = fs.statSync(filePath);
-  } catch {
-    res.writeHead(404);
-    res.end('Not found');
-    return;
-  }
-
-  const range = req.headers.range;
-  const contentType =
-    mimeTypes[path.extname(filePath).toLowerCase()] ||
-    'application/octet-stream';
-  if (!range) {
-    res.writeHead(200, {
-      'Accept-Ranges': 'bytes',
-      'Content-Length': stat.size,
-      'Content-Type': contentType,
-    });
-    fs.createReadStream(filePath).pipe(res);
-    return;
-  }
-
-  const match = /^bytes=(\d*)-(\d*)$/.exec(range);
-  if (!match) {
-    res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
-    res.end();
-    return;
-  }
-  const start = match[1] ? Number(match[1]) : 0;
-  const end = match[2] ? Number(match[2]) : stat.size - 1;
-  if (start > end || end >= stat.size) {
-    res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
-    res.end();
-    return;
-  }
-
-  res.writeHead(206, {
-    'Accept-Ranges': 'bytes',
-    'Content-Length': end - start + 1,
-    'Content-Range': `bytes ${start}-${end}/${stat.size}`,
-    'Content-Type': contentType,
-  });
-  fs.createReadStream(filePath, { start, end }).pipe(res);
-};
-
 // Window state persistence
 const getWindowStatePath = () =>
   path.join(app.getPath('userData'), 'window-state.json');
@@ -195,11 +139,6 @@ const startStaticServer = rootDir =>
         `http://${STATIC_HOST}:${STATIC_PORT}`
       );
       const { pathname = '/' } = requestUrl;
-      if (pathname === '/__radiolla_audio__') {
-        const filePath = requestUrl.searchParams.get('path');
-        serveLocalAudio(req, res, filePath || '');
-        return;
-      }
       const cleanedPath = decodeURIComponent(pathname.replace(/^\/+/, ''));
       const targetPath = path.normalize(
         path.join(rootDir, cleanedPath || 'index.html')
@@ -379,6 +318,9 @@ const createWindow = async () => {
     },
   });
   mainWindow = win;
+  win.webContents.on('did-start-loading', () => {
+    rendererReady = false;
+  });
 
   // Save window state on move/resize
   win.on('moved', () => saveWindowState(win));
@@ -430,8 +372,8 @@ const createWindow = async () => {
       }
 
       console.log('Loading content from:', contentUrl);
+      rendererOrigin = new URL(contentUrl).origin;
       await win.loadURL(contentUrl);
-      rendererReady = true;
     } catch (err) {
       console.error('Failed to load main content', err);
     }
@@ -494,42 +436,73 @@ ipcMain.on('playback-state', (_event, state) => {
   applyPlaybackStateToMenu(state === 'playing' || state === 'loading');
 });
 
-ipcMain.handle('pick-audio-files', async () => {
+function assertAudioRenderer(event) {
+  if (
+    event.sender !== mainWindow?.webContents ||
+    !event.senderFrame ||
+    event.senderFrame !== mainWindow.webContents.mainFrame ||
+    new URL(event.senderFrame.url).origin !== rendererOrigin
+  ) {
+    throw new Error('Only the Radiolla window can open local audio.');
+  }
+}
+
+ipcMain.handle('pick-audio-files', async event => {
+  assertAudioRenderer(event);
   const result = await dialog.showOpenDialog(mainWindow, {
     title: 'Add audio files',
     properties: ['openFile', 'multiSelections'],
     filters: [
       {
         name: 'Audio files',
-        extensions: [...SUPPORTED_AUDIO_EXTENSIONS].map(extension =>
-          extension.slice(1)
-        ),
+        extensions: audioExtensions,
       },
     ],
   });
   if (result.canceled) return [];
-  const paths = result.filePaths.map(normalizeAudioPath).filter(Boolean);
-  paths.forEach(filePath => allowedLocalAudioPaths.add(filePath));
-  return paths.map(filePath => ({
-    name: path.basename(filePath),
-    path: filePath,
-  }));
+  const files = await audioFilePayload(result.filePaths);
+  if (files.length === 0)
+    throw new Error('The selected audio files are unavailable.');
+  return files;
 });
 
-ipcMain.handle('prepare-local-audio', async (_event, candidate) => {
-  const filePath = normalizeAudioPath(candidate);
-  if (!filePath) return null;
-  allowedLocalAudioPaths.add(filePath);
-  const server =
-    staticServer ||
-    (await ensureStaticServer(path.join(__dirname, '..', 'dist')));
-  return `${server.url}/__radiolla_audio__?path=${encodeURIComponent(filePath)}`;
+ipcMain.handle('resolve-dropped-audio', (event, candidates) => {
+  assertAudioRenderer(event);
+  return audioFilePayload(candidates);
 });
 
-ipcMain.handle('consume-pending-audio-files', () => {
+ipcMain.handle('prepare-local-audio', (event, candidate) => {
+  assertAudioRenderer(event);
+  return media.getPlaybackUrl(candidate);
+});
+
+ipcMain.handle('consume-pending-audio-files', event => {
+  assertAudioRenderer(event);
+  rendererReady = true;
   const payload = pendingAudioFiles;
   pendingAudioFiles = [];
   return payload;
+});
+
+const playlistPath = () => path.join(app.getPath('userData'), 'playlist.json');
+
+ipcMain.handle('load-playlist', event => {
+  assertAudioRenderer(event);
+  try {
+    return fs.readFileSync(playlistPath(), 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+});
+
+ipcMain.handle('save-playlist', (event, playlist) => {
+  assertAudioRenderer(event);
+  // Keep the previous playlist intact if the app stops during a write.
+  const file = playlistPath();
+  const temporary = `${file}.tmp`;
+  fs.writeFileSync(temporary, playlist, 'utf8');
+  fs.renameSync(temporary, file);
 });
 
 // Fetch ICY metadata from stream (bypasses CORS)
@@ -599,8 +572,9 @@ ipcMain.handle('fetch-stream-metadata', async (_event, streamUrl) => {
   });
 });
 
-app.whenReady().then(() => {
-  openAudioPaths(process.argv);
+app.whenReady().then(async () => {
+  protocol.handle(mediaScheme, media.handleRequest);
+  await openAudioPaths(process.argv);
   createWindow().catch(err => {
     // Log startup failures instead of crashing silently.
     console.error('Failed to create window', err);

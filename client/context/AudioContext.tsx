@@ -38,25 +38,16 @@ export type Station = {
 
 export type PlaybackState = 'idle' | 'loading' | 'playing' | 'paused';
 
-// Electron IPC types
-interface ElectronIPCRenderer {
-  send?: (channel: string, ...args: unknown[]) => void;
-  on?: (channel: string, listener: (...args: unknown[]) => void) => void;
-  removeListener?: (
-    channel: string,
-    listener: (...args: unknown[]) => void
-  ) => void;
-  invoke?: (channel: string, ...args: unknown[]) => Promise<unknown>;
-}
-
 interface ElectronWindow extends Window {
-  ipcRenderer?: ElectronIPCRenderer;
+  ipcRenderer?: {
+    invoke: (channel: string, streamUrl: string) => Promise<unknown>;
+  };
 }
 
-let ipcRenderer: ElectronIPCRenderer | null = null;
-if (Platform.OS === 'web') {
-  ipcRenderer = (window as ElectronWindow).ipcRenderer || null;
-}
+const ipcRenderer =
+  typeof window !== 'undefined'
+    ? (window as ElectronWindow).ipcRenderer
+    : undefined;
 
 type AudioContextType = {
   currentStation: Station | null;
@@ -121,6 +112,7 @@ export function AudioProvider({
 
   const playQueueRef = useRef<Promise<void>>(Promise.resolve());
   const requestedStationRef = useRef<Station | null>(null);
+  const playRequestRef = useRef(0);
 
   const setPlaybackStateSynced = (nextState: PlaybackState) => {
     playbackStateRef.current = nextState;
@@ -251,6 +243,7 @@ export function AudioProvider({
   };
 
   const stopPlayback = async () => {
+    const request = ++playRequestRef.current;
     requestedStationRef.current = null;
     stopMetadataPolling();
     const audioService = audioServiceRef.current;
@@ -261,6 +254,7 @@ export function AudioProvider({
     } catch {
       // ignore
     }
+    if (playRequestRef.current !== request) return;
     setPlaybackStateSynced('idle');
     setPosition(0);
     setDuration(0);
@@ -299,7 +293,14 @@ export function AudioProvider({
   };
 
   const playStation = async (station: Station) => {
+    const request = ++playRequestRef.current;
+    const isCurrentRequest = () => playRequestRef.current === request;
+    if (Platform.OS === 'web' && playbackStateRef.current === 'loading') {
+      // Interrupt a pending HTMLAudioElement.play() before queueing another file.
+      void audioServiceRef.current?.stop();
+    }
     requestedStationRef.current = station;
+    stopMetadataPolling();
     setStreamError(null);
     setPlaybackStateSynced('loading');
     setNowPlayingTrack(null);
@@ -312,7 +313,7 @@ export function AudioProvider({
       .catch(() => undefined)
       .then(async () => {
         await initializationRef.current;
-        if (requestedStationRef.current?.id !== station.id) return;
+        if (!isCurrentRequest()) return;
 
         try {
           const audioService = audioServiceRef.current;
@@ -320,17 +321,17 @@ export function AudioProvider({
             throw new Error('Audio service not initialized');
           }
 
-          const playbackUrl =
-            station.type === 'file'
-              ? await prepareLocalAudioUrl(station.url)
-              : station.url;
-          await audioService.play(
-            playbackUrl,
-            station.name,
-            station.type === 'file'
-          );
+          const isFile = station.type === 'file';
+          let playbackUrl = station.url;
+          if (isFile) {
+            await audioService.stop();
+            if (!isCurrentRequest()) return;
+            playbackUrl = await prepareLocalAudioUrl(station.url);
+            if (!isCurrentRequest()) return;
+          }
+          await audioService.play(playbackUrl, station.name, isFile);
 
-          if (requestedStationRef.current?.id !== station.id) {
+          if (!isCurrentRequest()) {
             await audioService.stop();
             return;
           }
@@ -342,13 +343,17 @@ export function AudioProvider({
           } else {
             startMetadataPolling(station.url);
           }
-        } catch {
-          if (requestedStationRef.current?.id !== station.id) return;
+        } catch (error) {
+          if (!isCurrentRequest()) return;
 
           setPlaybackStateSynced('idle');
           stopMetadataPolling();
           setStreamError(
-            'Unable to play the stream. Check the URL and try again.'
+            station.type === 'file'
+              ? error instanceof Error
+                ? error.message
+                : 'Unable to play this audio file.'
+              : 'Unable to play the stream. Check the URL and try again.'
           );
         }
       });
@@ -386,18 +391,27 @@ export function AudioProvider({
   };
 
   const handlePrimaryControl = async () => {
-    const target = currentStation;
+    const target = currentStationRef.current;
     if (!target) return;
-    if (playbackState === 'playing' || playbackState === 'loading') {
-      if (target.type === 'file' && playbackState === 'playing') {
+    const state = playbackStateRef.current;
+    if (state === 'playing' || state === 'loading') {
+      if (target.type === 'file' && state === 'playing') {
         await audioServiceRef.current?.pause();
         setPlaybackStateSynced('paused');
       } else {
         await stopPlayback();
       }
-    } else if (playbackState === 'paused' && target.type === 'file') {
-      await audioServiceRef.current?.resume();
-      setPlaybackStateSynced('playing');
+    } else if (state === 'paused' && target.type === 'file') {
+      const request = playRequestRef.current;
+      try {
+        await audioServiceRef.current?.resume();
+        if (request === playRequestRef.current)
+          setPlaybackStateSynced('playing');
+      } catch {
+        if (request !== playRequestRef.current) return;
+        await stopPlayback();
+        setStreamError('Unable to resume this audio file.');
+      }
     } else {
       await playStation(target);
     }
@@ -428,15 +442,21 @@ export function AudioProvider({
           },
           onEnded: () => {
             const active = currentStationRef.current;
-            if (!active || active.type !== 'file') return;
+            if (
+              !active ||
+              active.type !== 'file' ||
+              playbackStateRef.current !== 'playing'
+            )
+              return;
             const currentIndex = stationsRef.current.findIndex(
               station => station.id === active.id
             );
-            const nextFile = stationsRef.current
-              .slice(currentIndex + 1)
-              .find(station => station.type === 'file');
-            if (nextFile) {
-              playStationRef.current(nextFile);
+            const nextStation =
+              currentIndex >= 0
+                ? stationsRef.current[currentIndex + 1]
+                : undefined;
+            if (nextStation) {
+              playStationRef.current(nextStation);
             } else {
               setPlaybackStateSynced('idle');
             }
@@ -460,9 +480,7 @@ export function AudioProvider({
             const active = currentStationRef.current;
             const list = stationsRef.current;
             if (!list.length) return;
-            const idx = active
-              ? list.findIndex(s => s.id === active.id)
-              : -1;
+            const idx = active ? list.findIndex(s => s.id === active.id) : -1;
             const next = list[(idx + 1 + list.length) % list.length];
             if (next) playStationRef.current(next);
           },
@@ -470,9 +488,7 @@ export function AudioProvider({
             const active = currentStationRef.current;
             const list = stationsRef.current;
             if (!list.length) return;
-            const idx = active
-              ? list.findIndex(s => s.id === active.id)
-              : 0;
+            const idx = active ? list.findIndex(s => s.id === active.id) : 0;
             const prev = list[(idx - 1 + list.length) % list.length];
             if (prev) playStationRef.current(prev);
           },

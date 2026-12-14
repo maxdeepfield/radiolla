@@ -21,9 +21,11 @@ import {
 import { SettingsProvider, useSettings } from './context/SettingsContext';
 import { StationsProvider, useStations } from './context/StationsContext';
 import { AudioProvider, useAudio } from './context/AudioContext';
-import type { Station } from './context/StationsContext';
+import type { PlaylistPosition, Station } from './context/StationsContext';
 import { listenForAndroidAudio } from '../services/androidAudioOpen';
 import {
+  getDesktopAudioFiles,
+  hasAudioExtension,
   LocalAudioFile,
   pickLocalAudioFiles,
 } from '../services/localAudioFiles';
@@ -40,6 +42,37 @@ import {
   ImportExportModal,
   SettingsModal,
 } from './components';
+
+function getPlaylistDropPosition(
+  event: DragEvent
+): PlaylistPosition | undefined {
+  const playlist = document.querySelector('[data-testid="radiolla-playlist"]');
+  if (!playlist) return;
+  const bounds = playlist.getBoundingClientRect();
+  const { clientX, clientY } = event;
+  if (
+    clientX < bounds.left ||
+    clientX >= bounds.right ||
+    clientY < bounds.top ||
+    clientY >= bounds.bottom
+  )
+    return;
+
+  const rows = playlist.querySelectorAll<HTMLElement>('[data-station-id]');
+  for (const row of Array.from(rows)) {
+    const stationId = row.dataset.stationId;
+    if (!stationId) continue;
+    const { top, bottom } = row.getBoundingClientRect();
+    if (clientY < bottom) {
+      return {
+        stationId,
+        side: clientY < (top + bottom) / 2 ? 'before' : 'after',
+      };
+    }
+  }
+  const lastId = rows[rows.length - 1]?.dataset.stationId;
+  if (lastId) return { stationId: lastId, side: 'after' };
+}
 
 function AppContent() {
   const { styles, statusBarStyle } = useSettings();
@@ -87,6 +120,7 @@ function AppContent() {
     string | null
   >(null);
   const draggedOverStationIdRef = useRef<string | null>(null);
+  const [fileDropPosition, setFileDropPosition] = useState<PlaylistPosition>();
 
   const filteredStations = useMemo(() => {
     let result = stations;
@@ -314,9 +348,10 @@ function AppContent() {
 
   const addFilesToLibrary = async (
     files: LocalAudioFile[],
-    playFirst: boolean = false
+    playFirst: boolean = false,
+    position?: PlaylistPosition
   ) => {
-    const selected = await addAudioFiles(files);
+    const selected = await addAudioFiles(files, position);
     if (playFirst && selected[0]) {
       await playStation(selected[0]);
     }
@@ -336,6 +371,7 @@ function AppContent() {
 
   const openAudioFiles = async () => {
     closeMenu();
+    setShowAddModal(false);
     try {
       const files = await pickLocalAudioFiles();
       await addFilesToLibrary(files);
@@ -347,33 +383,64 @@ function AppContent() {
   };
 
   useEffect(() => {
-    if (!isLoaded || Platform.OS !== 'web' || typeof window === 'undefined') {
-      return;
-    }
-    const ipc = (window as any).ipcRenderer;
-    if (!ipc?.on) return;
+    const desktop = getDesktopAudioFiles();
+    if (!isLoaded || !desktop) return;
 
-    const receiveFiles = (_event: unknown, payload: unknown) => {
-      if (!Array.isArray(payload)) return;
-      const files = payload.filter(
-        (file): file is LocalAudioFile =>
-          !!file &&
-          typeof file === 'object' &&
-          typeof file.name === 'string' &&
-          typeof file.url === 'string'
+    const showOpenError = (error: unknown) => {
+      setUnexpectedError(
+        error instanceof Error ? error.message : 'Unable to open audio file.'
       );
-      addFilesToLibrary(files, true).catch(error => {
-        setUnexpectedError(
-          error instanceof Error ? error.message : 'Unable to open audio file.'
+    };
+    const openFiles = (files: LocalAudioFile[]) => {
+      void addFilesRef.current(files, true).catch(showOpenError);
+    };
+    const unsubscribe = desktop.onOpen(openFiles);
+    void desktop.consumePending().then(openFiles).catch(showOpenError);
+
+    const updateDropPosition = (event: DragEvent) => {
+      if (!event.dataTransfer?.types.includes('Files')) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+      const position = getPlaylistDropPosition(event);
+      setFileDropPosition(previous =>
+        previous?.stationId === position?.stationId &&
+        previous?.side === position?.side
+          ? previous
+          : position
+      );
+    };
+    const clearDropPosition = (event: DragEvent) => {
+      if (!event.relatedTarget) setFileDropPosition(undefined);
+    };
+    const dropFiles = async (event: DragEvent) => {
+      setFileDropPosition(undefined);
+      if (!event.dataTransfer?.types.includes('Files')) return;
+      event.preventDefault();
+      const position = getPlaylistDropPosition(event);
+      const files = Array.from(event.dataTransfer?.files ?? []);
+      if (files.length === 0) return;
+      try {
+        const audio = await desktop.resolveDrop(
+          files.filter(file => hasAudioExtension(file.name))
         );
-      });
+        if (audio.length === 0) {
+          throw new Error('Drop an MP3 or another supported audio file.');
+        }
+        await addFilesRef.current(audio, false, position);
+      } catch (error) {
+        showOpenError(error);
+      }
     };
 
-    ipc.on('open-audio-files', receiveFiles);
-    ipc.invoke?.('consume-pending-audio-files').then((payload: unknown) => {
-      receiveFiles(undefined, payload);
-    });
-    return () => ipc.removeListener?.('open-audio-files', receiveFiles);
+    window.addEventListener('dragover', updateDropPosition);
+    window.addEventListener('dragleave', clearDropPosition);
+    window.addEventListener('drop', dropFiles);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('dragover', updateDropPosition);
+      window.removeEventListener('dragleave', clearDropPosition);
+      window.removeEventListener('drop', dropFiles);
+    };
   }, [isLoaded]);
 
   const openSettingsModal = () => {
@@ -430,6 +497,7 @@ function AppContent() {
             behavior={Platform.OS === 'ios' ? 'padding' : undefined}
           >
             <ScrollView
+              testID="radiolla-playlist"
               style={styles.list}
               contentContainerStyle={[
                 styles.listContent,
@@ -455,6 +523,11 @@ function AppContent() {
                     isHighlighted={highlighted}
                     isDragging={draggedStationId === station.id}
                     isDraggedOver={draggedOverStationId === station.id}
+                    fileDropSide={
+                      fileDropPosition?.stationId === station.id
+                        ? fileDropPosition.side
+                        : undefined
+                    }
                     showActions={contextStationId === station.id}
                     onPress={() => handleStationPress(station)}
                     onLongPress={() => handleStationLongPress(station)}
@@ -487,6 +560,7 @@ function AppContent() {
           setEditingStation(null);
         }}
         onSave={handleSaveStation}
+        onAddAudioFiles={openAudioFiles}
       />
 
       <AboutModal

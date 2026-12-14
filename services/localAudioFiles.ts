@@ -15,38 +15,32 @@ export type LocalAudioFile = {
   url: string;
 };
 
-type ElectronAudioFile = {
-  name: string;
-  path: string;
+type DesktopAudioFiles = {
+  pick: () => Promise<LocalAudioFile[]>;
+  prepare: (path: string) => Promise<string | null>;
+  resolveDrop: (files: File[]) => Promise<LocalAudioFile[]>;
+  consumePending: () => Promise<LocalAudioFile[]>;
+  loadPlaylist: () => Promise<string | null>;
+  savePlaylist: (playlist: string) => Promise<void>;
+  onOpen: (callback: (files: LocalAudioFile[]) => void) => () => void;
 };
 
-type ElectronIPCRenderer = {
-  invoke?: (channel: string, ...args: unknown[]) => Promise<unknown>;
-};
-
-function electronIPC(): ElectronIPCRenderer | null {
+export function getDesktopAudioFiles(): DesktopAudioFiles | null {
   if (Platform.OS !== 'web' || typeof window === 'undefined') return null;
   return (
-    (window as Window & { ipcRenderer?: ElectronIPCRenderer }).ipcRenderer ??
+    (window as Window & { radiollaFiles?: DesktopAudioFiles }).radiollaFiles ??
     null
   );
 }
 
+export function hasAudioExtension(name: string): boolean {
+  const extension = name.split('.').pop()?.toLowerCase();
+  return SUPPORTED_AUDIO_EXTENSIONS.some(supported => supported === extension);
+}
+
 export async function pickLocalAudioFiles(): Promise<LocalAudioFile[]> {
-  const ipc = electronIPC();
-  if (ipc?.invoke) {
-    const result = await ipc.invoke('pick-audio-files');
-    if (!Array.isArray(result)) return [];
-    return result
-      .filter(
-        (file): file is ElectronAudioFile =>
-          !!file &&
-          typeof file === 'object' &&
-          typeof file.name === 'string' &&
-          typeof file.path === 'string'
-      )
-      .map(file => ({ name: file.name, url: file.path }));
-  }
+  const desktop = getDesktopAudioFiles();
+  if (desktop) return desktop.pick();
 
   const result = await DocumentPicker.getDocumentAsync({
     type: 'audio/*',
@@ -62,12 +56,14 @@ export async function pickLocalAudioFiles(): Promise<LocalAudioFile[]> {
 }
 
 export async function prepareLocalAudioUrl(pathOrUri: string): Promise<string> {
-  const ipc = electronIPC();
-  if (!ipc?.invoke) return pathOrUri;
+  const desktop = getDesktopAudioFiles();
+  if (!desktop) return pathOrUri;
 
-  const result = await ipc.invoke('prepare-local-audio', pathOrUri);
-  if (typeof result !== 'string' || !result) {
-    throw new Error('The selected audio file is unavailable.');
+  const result = await desktop.prepare(pathOrUri);
+  if (!result) {
+    throw new Error(
+      'Audio file unavailable. Check that it is still in the same folder.'
+    );
   }
   return result;
 }

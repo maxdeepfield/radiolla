@@ -25,14 +25,14 @@ export function PlayerBar({ bottomInset }: PlayerBarProps) {
 
   const trackWidthRef = useRef(0);
 
+  const isAudioFile = currentStation?.type === 'file';
   let statusLabel = 'Ready';
   if (playbackState === 'loading') {
     statusLabel = nowPlayingTrack || 'Buffering...';
   } else if (playbackState === 'playing') {
-    statusLabel =
-      currentStation?.type === 'file'
-        ? 'Playing local audio'
-        : nowPlayingTrack || 'Streaming';
+    statusLabel = isAudioFile
+      ? 'Playing local audio'
+      : nowPlayingTrack || 'Streaming';
   } else if (playbackState === 'paused') {
     statusLabel = 'Paused';
   } else if (currentStation) {
@@ -40,7 +40,7 @@ export function PlayerBar({ bottomInset }: PlayerBarProps) {
   }
 
   const controlIcon =
-    playbackState === 'playing' && currentStation?.type === 'file'
+    playbackState === 'playing' && isAudioFile
       ? 'Ⅱ'
       : playbackState === 'playing' || playbackState === 'loading'
         ? '■'
@@ -56,41 +56,36 @@ export function PlayerBar({ bottomInset }: PlayerBarProps) {
 
   return (
     <View style={[styles.bottomBar, { paddingBottom: bottomInset + 8 }]}>
-      <View
-        style={styles.nowPlayingInfo}
-        onLayout={(e) => {
-          trackWidthRef.current = e.nativeEvent.layout.width;
-        }}
-        onStartShouldSetResponder={() => true}
-        onResponderGrant={handleVolumeGesture}
-        onResponderMove={handleVolumeGesture}
-        onResponderRelease={handleVolumeGesture}
-      >
+      <View style={styles.nowPlayingInfo}>
         <View
-          style={{
-            position: 'absolute',
-            left: 0,
-            top: 0,
-            bottom: 0,
-            width: `${volume * 100}%`,
-            backgroundColor: palette.accentStrong + '33',
+          onLayout={e => {
+            trackWidthRef.current = e.nativeEvent.layout.width;
           }}
-        />
-        <Text
-          style={styles.nowPlayingTitle}
-          numberOfLines={1}
-          ellipsizeMode="tail"
+          onStartShouldSetResponder={() => true}
+          onResponderGrant={handleVolumeGesture}
+          onResponderMove={handleVolumeGesture}
+          onResponderRelease={handleVolumeGesture}
         >
-          {currentStation ? currentStation.name : 'No station selected'}
-        </Text>
-        <Text
-          style={styles.nowPlayingSubtitle}
-          numberOfLines={1}
-          ellipsizeMode="tail"
-        >
-          {statusLabel}
-        </Text>
-        {currentStation?.type === 'file' && (
+          <View pointerEvents="none">
+            <View
+              style={{
+                position: 'absolute',
+                left: 0,
+                top: 0,
+                bottom: 0,
+                width: `${volume * 100}%`,
+                backgroundColor: palette.accentStrong + '33',
+              }}
+            />
+            <Text style={styles.nowPlayingTitle} numberOfLines={1}>
+              {currentStation ? currentStation.name : 'Nothing selected'}
+            </Text>
+            <Text style={styles.nowPlayingSubtitle} numberOfLines={2}>
+              {statusLabel}
+            </Text>
+          </View>
+        </View>
+        {isAudioFile && duration > 0 && (
           <SeekBar position={position} duration={duration} onSeek={seekTo} />
         )}
       </View>
@@ -106,7 +101,7 @@ export function PlayerBar({ bottomInset }: PlayerBarProps) {
           !currentStation && styles.disabledButton,
         ]}
         accessibilityLabel={
-          playbackState === 'playing' && currentStation?.type === 'file'
+          playbackState === 'playing' && isAudioFile
             ? 'Pause'
             : playbackState === 'playing' || playbackState === 'loading'
               ? 'Stop'
