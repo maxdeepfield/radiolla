@@ -27,6 +27,16 @@
       "predictiveBackGestureEnabled": false,
       "usesCleartextTraffic": true,
       "package": "com.absolutefreakout.radiolla",
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "category": ["DEFAULT"],
+          "data": [
+            { "scheme": "content", "mimeType": "audio/*" },
+            { "scheme": "file", "mimeType": "audio/*" }
+          ]
+        }
+      ],
       "permissions": [
         "android.permission.BLUETOOTH",
         "android.permission.BLUETOOTH_CONNECT",

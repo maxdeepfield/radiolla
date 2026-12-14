@@ -15,7 +15,7 @@ Optionally, users can sign in with Google to sync their station list to Firebase
 
 - **Custom Stream Management**: Add, edit, and remove radio stations by URL with inline validation.
 - **Playback Control**: Play/stop audio with now-playing status tracking and error handling.
-- **Notifications**: Lightweight local notifications, including Android media notifications with a "Stop" action.
+- **Android media controls** let you switch stations, stop playback, and restart the selected station from the notification.
 - **User Interface**: Dark, minimal UI optimized for touch and desktop, with theme switching (light/dark/auto).
 - **Cross-Platform Support**: Desktop (Electron), mobile (Android/iOS), and web platforms.
 - **Background Playback**: Audio continues playing in the background, subject to OS policies.
@@ -28,7 +28,7 @@ Optionally, users can sign in with Google to sync their station list to Firebase
 - **Electron**: Desktop shell for Windows, loading the Expo web export locally with tray minimization and NSIS installer.
 - **TypeScript**: Used throughout for type safety.
 - **expo-av**: Handles audio playback with background support and interruption handling.
-- **expo-notifications**: Manages local notifications, including Android media notifications.
+- **react-native-track-player** provides mobile playback and Android media notifications.
 - **Firebase Auth + Firestore**: Google Sign-In (web and native) and cloud storage for station sync.
 - **AsyncStorage**: Simple key-value persistence for stations and preferences.
 - **React Native Components**: FlatList, Modal, TextInput, etc., for UI.
@@ -93,10 +93,17 @@ The app uses Expo-managed modules included in Expo Go (expo-av, expo-notificatio
 - The status pill shows `Local only`, `Syncing...`, `Synced`, `Offline`, or `Sync failed` (with Retry).
 - Sign out at any time to return to local-only mode; local stations remain on device.
 
+### MP3 files on Android
+
+Use **Menu → Add audio files** to add tracks to the playlist, then tap a track to play it.
+From a file manager, open an MP3 and select **Radiolla**. Choose **Always** if Android offers it and you want to use Radiolla by default.
+Opening a file this way starts playback immediately. The playlist reuses an existing entry for the same file URI.
+Some file managers only grant temporary read access. If a track becomes unavailable, open it again from the file manager.
+
 ### Notifications
 
 - Grant notification permission when prompted.
-- On Android, a sticky "Now Playing" notification appears with a Stop button.
+- On Android, use **Previous** and **Next** to move through the playlist. **Stop** ends playback and leaves **Play** available to restart the selected item.
 - Notifications are local and lightweight.
 
 ## Building and Deployment

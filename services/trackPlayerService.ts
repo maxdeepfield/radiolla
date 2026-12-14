@@ -45,23 +45,38 @@ export type RemoteHandlers = {
 };
 
 let remoteHandlers: RemoteHandlers = {};
+let remoteListenersRegistered = false;
 
 export function setRemoteHandlers(handlers: RemoteHandlers) {
   remoteHandlers = handlers;
 }
 
+function remotePlay() {
+  if (remoteHandlers.onPlay) return remoteHandlers.onPlay();
+  void resumeStream();
+}
+
+function remoteStop() {
+  if (remoteHandlers.onStop) return remoteHandlers.onStop();
+  void stopStream();
+}
+
 export async function PlaybackService(): Promise<void> {
-  TrackPlayer.addEventListener(Event.RemotePlay, () => {
-    remoteHandlers.onPlay?.();
-    TrackPlayer.play().catch(() => undefined);
-  });
+  if (remoteListenersRegistered) return;
+  remoteListenersRegistered = true;
+  // AudioContext owns playback when mounted. A second native command can
+  // otherwise clear or restart the station it just selected.
+  TrackPlayer.addEventListener(Event.RemotePlay, remotePlay);
+  TrackPlayer.addEventListener(Event.RemoteStop, remoteStop);
   TrackPlayer.addEventListener(Event.RemotePause, () => {
-    remoteHandlers.onPause?.();
-    TrackPlayer.pause().catch(() => undefined);
+    if (Platform.OS === 'android') return remoteStop();
+    if (remoteHandlers.onPause) return remoteHandlers.onPause();
+    void pauseStream();
   });
-  TrackPlayer.addEventListener(Event.RemoteStop, () => {
-    remoteHandlers.onStop?.();
-    TrackPlayer.stop().then(() => TrackPlayer.reset()).catch(() => undefined);
+  TrackPlayer.addEventListener(Event.RemotePlayPause, async () => {
+    const state = await getPlayerState();
+    if (state && isPlaybackActive(state)) remoteStop();
+    else remotePlay();
   });
   TrackPlayer.addEventListener(Event.RemoteNext, () => {
     remoteHandlers.onNext?.();
@@ -156,10 +171,54 @@ function registerMetadataListeners() {
 
 function registerPlaybackListeners() {
   if (playbackListenersRegistered) return;
+  if (Platform.OS === 'android') {
+    TrackPlayer.addEventListener(Event.PlaybackState, ({ state }) => {
+      // Ready can arrive immediately before Playing during preparation.
+      if (state === State.Ready) return;
+      void updateControls(isPlaybackActive(state)).catch(error => {
+        console.warn('Failed to update media controls:', error);
+      });
+    });
+  }
   TrackPlayer.addEventListener(Event.PlaybackQueueEnded, () => {
     serviceCallbacks.onEnded?.();
   });
   playbackListenersRegistered = true;
+}
+
+function isPlaybackActive(state: State) {
+  return (
+    state === State.Playing ||
+    state === State.Buffering ||
+    state === State.Loading
+  );
+}
+
+let showingStop: boolean | undefined;
+
+async function updateControls(active: boolean) {
+  if (showingStop === active) return;
+  showingStop = active;
+  try {
+    await TrackPlayer.updateOptions({
+      capabilities: [
+        Capability.SkipToPrevious,
+        Capability.Play,
+        Capability.Stop,
+        Capability.SkipToNext,
+      ],
+      // Media3 maps Play to a combined Play/Pause command. Only advertise
+      // it when inactive so Android can show our Stop action while playing.
+      notificationCapabilities: [
+        Capability.SkipToPrevious,
+        active ? Capability.Stop : Capability.Play,
+        Capability.SkipToNext,
+      ],
+    });
+  } catch (error) {
+    showingStop = undefined;
+    throw error;
+  }
 }
 
 function isAlreadyInitializedError(error: unknown): boolean {
@@ -176,33 +235,17 @@ export async function setupTrackPlayer(): Promise<void> {
   }
 
   try {
-    await TrackPlayer.setupPlayer({});
+    await TrackPlayer.setupPlayer({}).catch(error => {
+      if (!isAlreadyInitializedError(error)) throw error;
+    });
 
     await TrackPlayer.setRepeatMode(RepeatMode.Off);
-    await TrackPlayer.updateOptions({
-      capabilities: [
-        Capability.Play,
-        Capability.Stop,
-        Capability.SkipToNext,
-        Capability.SkipToPrevious,
-      ],
-      notificationCapabilities: [
-        Capability.Play,
-        Capability.Stop,
-        Capability.SkipToNext,
-        Capability.SkipToPrevious,
-      ],
-    });
     registerMetadataListeners();
     registerPlaybackListeners();
+    const state = await getPlayerState();
+    await updateControls(state !== null && isPlaybackActive(state));
     isSetup = true;
   } catch (error) {
-    if (isAlreadyInitializedError(error)) {
-      registerMetadataListeners();
-      registerPlaybackListeners();
-      isSetup = true;
-      return;
-    }
     console.error('Failed to setup TrackPlayer:', error);
   }
 }
@@ -216,14 +259,21 @@ export async function playStream(
   if (Platform.OS === 'web') return; // Guard against Web execution
 
   try {
-    await TrackPlayer.reset();
-    await TrackPlayer.add({
+    const track = {
       id: 'current-stream',
       url,
       title,
       artist,
       isLiveStream,
-    });
+    };
+    if (Platform.OS === 'android') {
+      // Replace the single item in place. An empty queue makes Android
+      // remove the media panel between Previous/Next or Stop/Play.
+      await TrackPlayer.load(track);
+    } else {
+      await TrackPlayer.reset();
+      await TrackPlayer.add(track);
+    }
     await TrackPlayer.play();
   } catch (error) {
     console.error('TrackPlayer playStream failed:', error);
@@ -236,7 +286,8 @@ export async function stopStream(): Promise<void> {
 
   try {
     await TrackPlayer.stop();
-    await TrackPlayer.reset();
+    // Clearing the queue removes Android's notification and its Play button.
+    if (Platform.OS !== 'android') await TrackPlayer.reset();
   } catch (error) {
     console.error('TrackPlayer stopStream failed:', error);
   }

@@ -26,6 +26,7 @@ expo-env.d.ts
 
 # Native / React Native build artifacts
 android/
+!modules/radiolla-audio/android/
 ios/
 *.orig.*
 *.jks

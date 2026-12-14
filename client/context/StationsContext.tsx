@@ -1,6 +1,7 @@
 import React, {
   createContext,
   useContext,
+  useRef,
   useState,
   useEffect,
   ReactNode,
@@ -36,6 +37,8 @@ const StationsContext = createContext<StationsContextType | null>(null);
 
 export function StationsProvider({ children }: { children: ReactNode }) {
   const [stations, setStations] = useState<Station[]>([]);
+  // File opens can arrive between renders. Use the latest playlist for each edit.
+  const stationsRef = useRef<Station[]>([]);
   const [isLoaded, setIsLoaded] = useState(false);
 
   useEffect(() => {
@@ -43,7 +46,11 @@ export function StationsProvider({ children }: { children: ReactNode }) {
       try {
         const stored = await AsyncStorage.getItem(STORAGE_KEY);
         if (stored) {
-          setStations(JSON.parse(stored));
+          const playlist: unknown = JSON.parse(stored);
+          if (Array.isArray(playlist)) {
+            stationsRef.current = playlist;
+            setStations(playlist);
+          }
         }
       } catch {
         // ignore load errors
@@ -55,6 +62,7 @@ export function StationsProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const persistStations = async (next: Station[]) => {
+    stationsRef.current = next;
     setStations(next);
     try {
       await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next));
@@ -79,29 +87,39 @@ export function StationsProvider({ children }: { children: ReactNode }) {
   const addAudioFiles = async (
     files: Array<{ name: string; url: string }>
   ): Promise<Station[]> => {
-    const existingFiles = new Set(
-      stations
+    const current = stationsRef.current;
+    const existingFiles = new Map(
+      current
         .filter(station => station.type === 'file')
-        .map(station => station.url)
+        .map(station => [station.url, station])
     );
+    const added: Station[] = [];
+    const selected = new Set<Station>();
     const timestamp = Date.now();
-    const added = files
-      .filter(file => file.name.trim() && file.url.trim())
-      .filter(file => !existingFiles.has(file.url.trim()))
-      .map(
-        (file, index): Station => ({
-          id: `${timestamp}-${index}-${Math.random().toString(36).slice(2, 8)}`,
-          name: file.name.trim(),
-          url: file.url.trim(),
+    for (const file of files) {
+      const name = file.name.trim();
+      const url = file.url.trim();
+      if (!name || !url) continue;
+
+      let station = existingFiles.get(url);
+      if (!station) {
+        station = {
+          id: `${timestamp}-${added.length}-${Math.random().toString(36).slice(2, 8)}`,
+          name,
+          url,
           type: 'file',
           favorite: false,
-        })
-      );
+        };
+        added.push(station);
+        existingFiles.set(url, station);
+      }
+      selected.add(station);
+    }
 
     if (added.length > 0) {
-      await persistStations([...stations, ...added]);
+      await persistStations([...current, ...added]);
     }
-    return added;
+    return [...selected];
   };
 
   const updateStation = async (updated: Station) => {

@@ -30,3 +30,55 @@ if (fs.existsSync(path)) {
 } else {
     console.error('File not found: ' + path);
 }
+
+// RNTP 5's Media3 service has no Stop button and always builds a Play/Pause
+// notification. Keep these changes in postinstall so clean Expo prebuilds work.
+const serviceDir = 'node_modules/react-native-track-player/android/src/main/java/com/doublesymmetry/trackplayer/service';
+const servicePath = serviceDir + '/MusicService.kt';
+const original = fs.readFileSync(servicePath, 'utf8');
+let service = original.replace(/\r\n/g, '\n');
+
+function patchService(before, after) {
+    if (service.includes(after)) return;
+    if (service.split(before).length !== 2) {
+        throw new Error('Review the Radiolla media controls patch for this RNTP version: ' + before);
+    }
+    service = service.replace(before, after);
+}
+
+patchService(
+    '        super.onCreate()',
+    `        setMediaNotificationProvider(RadiollaNotificationProvider(this))
+        super.onCreate()`
+);
+// Media3 normally prepares the retained item before dispatching Play. RNTP's
+// RemotePlay handler already loads the station, so only let that path connect.
+patchService(
+    '        mediaSession.player = player.forwardingPlayer',
+    `        mediaSession.player = object : androidx.media3.common.ForwardingPlayer(player.forwardingPlayer) {
+            override fun prepare() = Unit
+        }`
+);
+patchService(
+    '        val sessionCommandsBuilder =',
+    `        if (Capability.STOP in notificationCapabilities) {
+            customLayout = customLayout + RadiollaNotificationProvider.stopButton
+        }
+        val sessionCommandsBuilder =`
+);
+patchService(
+    '                when (command.customAction) {',
+    `                when (command.customAction) {
+                    RadiollaNotificationProvider.STOP -> {
+                        it.stop()
+                        return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    }`
+);
+// With a retained queue, respect Media3's foreground timeout after Stop.
+patchService(
+    'super.onUpdateNotification(session, true)',
+    'super.onUpdateNotification(session, startInForegroundRequired)'
+);
+
+fs.copyFileSync('plugins/RadiollaNotificationProvider.kt', serviceDir + '/RadiollaNotificationProvider.kt');
+if (service !== original) fs.writeFileSync(servicePath, service);

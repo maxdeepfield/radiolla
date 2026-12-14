@@ -22,6 +22,7 @@ import { SettingsProvider, useSettings } from './context/SettingsContext';
 import { StationsProvider, useStations } from './context/StationsContext';
 import { AudioProvider, useAudio } from './context/AudioContext';
 import type { Station } from './context/StationsContext';
+import { listenForAndroidAudio } from '../services/androidAudioOpen';
 import {
   LocalAudioFile,
   pickLocalAudioFiles,
@@ -315,11 +316,23 @@ function AppContent() {
     files: LocalAudioFile[],
     playFirst: boolean = false
   ) => {
-    const added = await addAudioFiles(files);
-    if (playFirst && added[0]) {
-      await playStation(added[0]);
+    const selected = await addAudioFiles(files);
+    if (playFirst && selected[0]) {
+      await playStation(selected[0]);
     }
   };
+  const addFilesRef = useRef(addFilesToLibrary);
+  useEffect(() => {
+    addFilesRef.current = addFilesToLibrary;
+  });
+
+  useEffect(() => {
+    if (!isLoaded) return;
+    return listenForAndroidAudio(
+      file => addFilesRef.current([file], true),
+      setUnexpectedError
+    );
+  }, [isLoaded]);
 
   const openAudioFiles = async () => {
     closeMenu();

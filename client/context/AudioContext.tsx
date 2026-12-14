@@ -105,6 +105,7 @@ export function AudioProvider({
   const [duration, setDuration] = useState(0);
 
   const audioServiceRef = useRef<AudioService | null>(null);
+  const initializationRef = useRef<Promise<void> | null>(null);
   const metadataIntervalRef = useRef<ReturnType<typeof setInterval> | null>(
     null
   );
@@ -310,6 +311,7 @@ export function AudioProvider({
     const queuedPlay = playQueueRef.current
       .catch(() => undefined)
       .then(async () => {
+        await initializationRef.current;
         if (requestedStationRef.current?.id !== station.id) return;
 
         try {
@@ -480,7 +482,7 @@ export function AudioProvider({
       }
     };
 
-    bootstrap();
+    initializationRef.current = bootstrap();
 
     return () => {
       stopPlayback();
